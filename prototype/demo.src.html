@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Robin's Colors — prototype d'animation des esprits</title>
+<style>
+  html,body{margin:0;background:#060b1e;color:#dfe6ff;font-family:Georgia,serif;}
+  #wrap{max-width:1100px;margin:0 auto;padding:16px;}
+  h1{font-weight:normal;font-size:22px;margin:4px 0 10px;letter-spacing:1px}
+  canvas{width:100%;display:block;border-radius:10px;box-shadow:0 0 40px #1a2a6a55;}
+  .bar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+  button{background:#16204a;color:#dfe6ff;border:1px solid #3c4f9a;border-radius:6px;padding:8px 14px;font:15px Georgia,serif;cursor:pointer}
+  button:hover{background:#22306a} button.on{background:#3c4f9a}
+  p{opacity:.75;font-size:14px;line-height:1.5}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <h1>Prototype — Bleu &amp; Rouge en mouvement</h1>
+  <canvas id="c" width="1280" height="640"></canvas>
+  <div class="bar">
+    <button data-m="idle">Repos</button>
+    <button data-m="run" class="on">Course</button>
+    <button data-a="jump">Saut (Z)</button>
+    <button data-a="power">Double saut / Dash (Espace)</button>
+    <button data-m="meet">Cinématique : rencontre &amp; fusion</button>
+  </div>
+  <p>Aucune image d'animation n'est dessinée : chaque esprit est l'illustration d'origine, déformée en temps réel
+  (plumes et traîne qui ondulent pour Bleu, flammes et ailes pour Rouge), plus des particules lumineuses.
+  C'est fluide à n'importe quelle fréquence d'images.</p>
+</div>
+<script>
+const IMG_BLUE = "__BLUE__", IMG_RED = "__RED__";
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const W = cv.width, H = cv.height, GROUND = 520, BPM = 150, BEAT = 60 / BPM;
+
+function load(src){ return new Promise(r=>{ const i=new Image(); i.onload=()=>r(i); i.src=src; }); }
+
+// Pré-réduit l'illustration à la taille d'affichage
+function prep(img, h){
+  const s = h / img.height, c = document.createElement('canvas');
+  c.width = Math.round(img.width * s); c.height = h;
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+
+// Dessine une image déformée par une fonction warp(u,v) -> [dx,dy], en petites tuiles
+function tinted(src, f){ const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  const x = c.getContext('2d'); x.filter = f; x.drawImage(src, 0, 0); return c; }
+let blueFx, redFx;
+function drawWarped(src, x, y, sx, sy, warp, T = 5){
+  const w = src.width, h = src.height;
+  for (let ty = 0; ty < h; ty += T) for (let tx = 0; tx < w; tx += T){
+    const [dx, dy] = warp((tx + T/2) / w, (ty + T/2) / h);
+    g.drawImage(src, tx, ty, T, T, x + (tx + dx) * sx, y + (ty + dy) * sy, (T + 1) * sx, (T + 1) * sy);
+  }
+}
+const sm = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+// ---------- Particules ----------
+const parts = [];
+function emit(x, y, kind, n = 1, spread = 1){
+  for (let i = 0; i < n; i++) parts.push({
+    x, y, kind, life: 1, decay: 0.6 + Math.random() * 0.8,
+    vx: (Math.random() - 0.5) * 40 * spread - (kind === 'ember' ? 60 : 30),
+    vy: kind === 'ember' ? -40 - Math.random() * 60 : (Math.random() - 0.5) * 30,
+    s: kind === 'ember' ? 2 + Math.random() * 3 : 1.5 + Math.random() * 2.5,
+    tw: Math.random() * 6
+  });
+}
+function drawParts(dt){
+  g.save(); g.globalCompositeOperation = 'lighter';
+  for (let i = parts.length - 1; i >= 0; i--){
+    const p = parts[i];
+    p.life -= p.decay * dt; if (p.life <= 0){ parts.splice(i, 1); continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.tw += dt * 8;
+    const a = p.life;
+    if (p.kind === 'star'){
+      const s = p.s * (0.6 + 0.4 * Math.sin(p.tw));
+      g.fillStyle = `rgba(150,200,255,${a})`;
+      g.beginPath(); g.moveTo(p.x, p.y - s*3); g.lineTo(p.x + s*.7, p.y); g.lineTo(p.x, p.y + s*3); g.lineTo(p.x - s*.7, p.y); g.fill();
+      g.beginPath(); g.moveTo(p.x - s*3, p.y); g.lineTo(p.x, p.y + s*.7); g.lineTo(p.x + s*3, p.y); g.lineTo(p.x, p.y - s*.7); g.fill();
+    } else if (p.kind === 'ember'){
+      p.vy -= 20 * dt;
+      g.fillStyle = `rgba(255,${120 + 100 * a | 0},40,${a})`;
+      g.beginPath(); g.arc(p.x, p.y, p.s * a + .5, 0, 7); g.fill();
+    } else {
+      g.fillStyle = `rgba(${p.c},${a})`;
+      g.beginPath(); g.arc(p.x, p.y, p.s, 0, 7); g.fill();
+    }
+  }
+  g.restore();
+}
+function glow(x, y, r, color, a){
+  const gr = g.createRadialGradient(x, y, 0, x, y, r);
+  gr.addColorStop(0, color.replace('A', a)); gr.addColorStop(1, color.replace('A', 0));
+  g.save(); g.globalCompositeOperation = 'lighter'; g.fillStyle = gr;
+  g.fillRect(x - r, y - r, r * 2, r * 2); g.restore();
+}
+
+// ---------- Décor onirique (parallaxe) ----------
+const stars = Array.from({length: 120}, () => ({x: Math.random() * W, y: Math.random() * 380, s: Math.random() * 1.6 + .3, p: Math.random() * 6}));
+function towers(seed, n){ let r = seed; const rnd = () => (r = (r * 9301 + 49297) % 233280) / 233280;
+  const a = []; let x = 0; for (let i = 0; i < n; i++){ const w = 40 + rnd() * 90; a.push({x, w, h: 60 + rnd() * 160, spire: rnd() > .5}); x += w + rnd() * 30; } return {a, len: x}; }
+const far = towers(7, 30), near = towers(3, 26);
+function drawTowers(L, off, base, col, scale){
+  g.fillStyle = col;
+  for (const k of [0, 1, 2]) for (const t of L.a){
+    const x = t.x - (off % L.len) + k * L.len - L.len; if (x > W || x + t.w < 0) continue;
+    const h = t.h * scale; g.fillRect(x, base - h, t.w, h);
+    if (t.spire){ g.beginPath(); g.moveTo(x - 4, base - h); g.lineTo(x + t.w / 2, base - h - t.w * .9); g.lineTo(x + t.w + 4, base - h); g.fill(); }
+  }
+}
+function drawBG(t, scroll, tint){
+  const sky = g.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#070c26'); sky.addColorStop(.6, '#1a1846'); sky.addColorStop(1, '#2a1c4a');
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  glow(W * .78, 150, 260, 'rgba(255,230,200,A)', .12);
+  g.fillStyle = '#f6efe0'; g.beginPath(); g.arc(W * .78, 150, 38, 0, 7); g.fill();
+  for (const s of stars){ g.fillStyle = `rgba(220,230,255,${.4 + .4 * Math.sin(t * 2 + s.p)})`;
+    g.fillRect((s.x - scroll * .03 + W * 10) % W, s.y, s.s, s.s); }
+  drawTowers(far, scroll * .15, GROUND - 40, '#1d2152', .9);
+  drawTowers(near, scroll * .4, GROUND, '#14163a', 1.1);
+  // sol
+  const gd = g.createLinearGradient(0, GROUND, 0, H); gd.addColorStop(0, '#2b2660'); gd.addColorStop(1, '#0c0d24');
+  g.fillStyle = gd; g.fillRect(0, GROUND, W, H - GROUND);
+  g.fillStyle = tint; g.fillRect(0, GROUND, W, 3);
+  g.fillStyle = 'rgba(160,170,255,.25)';
+  for (let x = -(scroll % 64); x < W; x += 64) g.fillRect(x, GROUND + 18, 30, 2);
+}
+
+// ---------- Esprits ----------
+let blueImg, redImg;
+const HB = 190, HR = 160; // hauteur d'affichage
+const blue = {x: 380, y: GROUND, vy: 0, air: false, power: 0, sq: 0, dir: 1, a: 1};
+const red  = {x: 760, y: GROUND, vy: 0, air: false, power: 0, sq: 0, dir: 1, a: 1, flap: 0};
+
+function warpBlue(t, run, rise){
+  return (u, v) => {
+    const plume = sm(.4, 0, v) * sm(.85, .2, u);            // plumes en haut à gauche
+    const tail = Math.pow(sm(.6, 1, v), 1.4);               // traîne en bas
+    const sp = 3 + run * 3;
+    let dx = plume * (10 * Math.sin(t * 2.6 - u * 4) - run * 10) + tail * ((14 + run * 10) * Math.sin(t * sp - v * 7) - run * 8);
+    let dy = plume * (7 * Math.sin(t * 2.6 + 1 - u * 3) + rise * 12) + tail * (5 * Math.cos(t * sp - v * 6) - rise * 10);
+    return [dx, dy];
+  };
+}
+function warpRed(t, run, flap){
+  return (u, v) => {
+    const flame = sm(.38, 0, v);
+    const wing = sm(.5, .02, u) * sm(.2, .35, v) * sm(.78, .6, v);
+    const fs = 7 + run * 5;
+    let dx = flame * (6 * Math.sin(t * fs + u * 6) - run * 9 * (1 - u));
+    let dy = flame * (-5 * Math.abs(Math.sin(t * fs * .8 + u * 5))) + wing * (14 * flap) * (1 - u);
+    return [dx, dy];
+  };
+}
+
+function drawSpirit(s, img, h, warp, scaleX = 1, scaleY = 1){
+  const w = img.width;
+  const sx = scaleX * (1 + s.sq * .25), sy = scaleY * (1 - s.sq * .22);
+  g.save(); g.globalAlpha *= s.a;
+  g.translate(s.x, s.y); g.scale(sx, sy);
+  drawWarped(img, -w / 2, -h, 1, 1, warp);
+  g.restore();
+}
+
+// ---------- Contrôles ----------
+let mode = 'run', modeT = 0;
+document.querySelectorAll('button').forEach(b => b.onclick = () => {
+  if (b.dataset.m){ setMode(b.dataset.m); }
+  else if (b.dataset.a === 'jump') jump();
+  else power();
+});
+function setMode(m){
+  mode = m; modeT = 0; reset();
+  document.querySelectorAll('button[data-m]').forEach(x => x.classList.toggle('on', x.dataset.m === m));
+}
+function reset(){
+  Object.assign(blue, {x: 380, y: GROUND, vy: 0, air: false, power: 0, a: 1});
+  Object.assign(red, {x: 760, y: GROUND, vy: 0, air: false, power: 0, a: 1});
+  fusion = 0;
+}
+function jump(){ for (const s of [blue, red]) if (!s.air){ s.vy = -820; s.air = true; s.sq = -.6; s.used = false; } }
+function power(){
+  if (!blue.air) jump();
+  setTimeout(() => {
+    if (!blue.used){ blue.vy = -760; blue.used = true; for (let i = 0; i < 18; i++) emit(blue.x, blue.y - 60, 'star', 1, 3); }
+    if (!red.used){ red.power = .45; red.used = true; red.vy = 0; }
+  }, 260);
+}
+addEventListener('keydown', e => {
+  if (e.key === 'z' || e.key === 'Z' || e.key === 'ArrowUp') jump();
+  if (e.key === ' '){ e.preventDefault(); power(); }
+});
+
+// ---------- Boucle ----------
+let last = 0, T = 0, scroll = 0, fusion = 0;
+const fusedTrail = [];
+function physics(s, dt, gravity){
+  if (s.air){
+    s.vy += gravity * dt; s.y += s.vy * dt;
+    if (s.y >= GROUND){ s.y = GROUND; s.vy = 0; s.air = false; s.sq = .7; }
+  }
+  s.sq += (0 - s.sq) * Math.min(1, dt * 10);
+}
+
+function frame(ts){
+  const dt = Math.min(.05, (ts - last) / 1000 || 0); last = ts; T += dt; modeT += dt;
+  const running = mode === 'run';
+  if (running) scroll += dt * (420 + (red.power > 0 ? 900 : 0));
+  drawBG(T, scroll, mode === 'meet' && fusion > .5 ? '#b58cff' : '#6f7cff');
+
+  if (mode === 'meet') { cutscene(dt); drawParts(dt); requestAnimationFrame(frame); return; }
+
+  const run = running ? 1 : 0;
+  // Bleu : flotte (pas de jambes), plane en chute
+  physics(blue, dt, blue.vy > 0 ? 1500 : 2300);
+  const hover = blue.air ? 0 : 10 + 6 * Math.sin(T * 3);
+  const rise = blue.air ? Math.max(-1, Math.min(1, -blue.vy / 800)) : 0;
+  // Rouge : petits rebonds sur chaque temps en courant
+  const beatPh = (T / BEAT) % 1;
+  physics(red, dt, 2600);
+  const hop = (!red.air && running) ? Math.abs(Math.sin(beatPh * Math.PI * 2)) * 10 : 0;
+  if (!red.air && running && beatPh < dt / BEAT) red.sq = .35;
+  red.flap += dt * (red.air ? 16 : running ? 9 : 3);
+  if (red.power > 0){ red.power -= dt; red.vy = 0; if (red.power <= 0 && red.air) red.vy = 50; }
+
+  // traînées / particules
+  if (Math.random() < (running ? .5 : .2)) emit(blue.x - 50, blue.y - 40 - hover, 'star');
+  if (Math.random() < (running ? .8 : .4)) emit(red.x - 20 + Math.random() * 40, red.y - HR * .8, 'ember');
+
+  glow(blue.x, blue.y - HB * .5 - hover, 150, 'rgba(80,140,255,A)', .35);
+  glow(red.x, red.y - HR * .45 - hop, 140, 'rgba(255,110,40,A)', .35 + (red.power > 0 ? .3 : 0));
+
+  // dash : images fantômes
+  if (red.power > 0){
+    for (let k = 1; k <= 4; k++){
+      g.save(); g.globalAlpha = .18 / k * 2; g.globalCompositeOperation = 'lighter';
+      g.drawImage(redImg, red.x - redImg.width * 1.3 / 2 - k * 40, red.y - HR - hop, redImg.width * 1.3, HR * .85); g.restore();
+    }
+    emit(red.x - 40, red.y - HR / 2, 'ember', 3, 2);
+  }
+
+  const bTmp = {...blue, y: blue.y - hover};
+  drawSpirit(bTmp, blueImg, HB, warpBlue(T, run + (blue.air ? .6 : 0), rise));
+  const rTmp = {...red, y: red.y - hop};
+  const dashS = red.power > 0 ? 1.3 : 1;
+  drawSpirit(rTmp, redImg, HR, warpRed(T, run, Math.sin(red.flap)), dashS, 1 / Math.sqrt(dashS));
+
+  drawParts(dt);
+  // démo auto : saute de temps en temps en mode course
+  if (running && Math.floor(T / (BEAT * 8)) !== Math.floor((T - dt) / (BEAT * 8))) { jump(); if (Math.random() < .6) power(); }
+  requestAnimationFrame(frame);
+}
+
+// ---------- Cinématique : rencontre puis fusion ----------
+function cutscene(dt){
+  const t = modeT;
+  const ease = x => x < .5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+  let bx, by, rx, ry, flipB = 1, flipR = -1;
+  if (t < 3){            // arrivent chacun de leur côté
+    const k = ease(t / 3); bx = -100 + k * 450; rx = W + 100 - k * 450; by = GROUND - 20; ry = GROUND;
+  } else if (t < 4.5){   // hésitation : se regardent, reculent un peu
+    const k = Math.sin((t - 3) / 1.5 * Math.PI); bx = 350 - k * 25; rx = W - 350 + k * 25; by = GROUND - 20; ry = GROUND;
+  } else if (t < 7){     // tournent l'un autour de l'autre en s'approchant
+    const k = ease((t - 4.5) / 2.5), cx = W / 2, rad = 290 * (1 - k) + 110 * k, ang = k * Math.PI * 2;
+    bx = cx - Math.cos(ang) * rad; by = GROUND - 60 - Math.sin(ang) * 80 * k;
+    rx = cx + Math.cos(ang) * rad; ry = GROUND - 40 + Math.sin(ang) * 80 * k;
+    flipB = Math.sin(ang) > 0 ? -1 : 1; flipR = -flipB;
+  } else if (t < 9.5){   // montent en spirale et se rapprochent
+    const k = ease((t - 7) / 2.5), cx = W / 2, rad = 110 * (1 - k), ang = Math.PI * 2 + k * Math.PI * 6;
+    const yy = GROUND - 60 - k * 220;
+    bx = cx - Math.cos(ang) * rad; by = yy - Math.sin(ang) * 40 * (1 - k);
+    rx = cx + Math.cos(ang) * rad; ry = yy + 30 + Math.sin(ang) * 40 * (1 - k);
+    fusion = k;
+  } else { fusion = 1; }
+
+  if (t < 9.5){
+    if (t > 7) glow(W / 2, GROUND - 200 * fusion - 80, 200 + 200 * fusion, 'rgba(190,140,255,A)', .2 + .5 * fusion);
+    glow(bx, by - HB * .5, 140, 'rgba(80,140,255,A)', .3);
+    glow(rx, ry - HR * .45, 130, 'rgba(255,110,40,A)', .3);
+    const a = 1 - Math.max(0, fusion - .7) / .3;
+    drawSpirit({x: bx, y: by, sq: 0, a}, blueImg, HB, warpBlue(T, .8, 0), flipB, 1);
+    drawSpirit({x: rx, y: ry, sq: 0, a}, redImg, HR, warpRed(T, .5, Math.sin(T * 12)), flipR, 1);
+    if (Math.random() < .5) emit(bx - 30 * flipB, by - 50, 'star');
+    if (Math.random() < .6) emit(rx, ry - HR * .8, 'ember');
+  } else {
+    const k = t - 9.5, cx = W / 2, cy = GROUND - 340;
+    if (k < .1) for (let i = 0; i < 80; i++){ const an = Math.random() * 7, sp = 100 + Math.random() * 400;
+      parts.push({x: cx, y: cy, kind: 'dot', c: Math.random() < .5 ? '150,190,255' : '255,160,80', life: 1, decay: .5 + Math.random() * .5, vx: Math.cos(an) * sp, vy: Math.sin(an) * sp, s: 2 + Math.random() * 2, tw: 0}); }
+    // éclair blanc
+    g.fillStyle = `rgba(255,245,255,${Math.max(0, 1 - k * 1.5)})`; g.fillRect(0, 0, W, H);
+    // l'esprit fusionné (provisoire) : les deux silhouettes superposées, teinte violette alternée
+    const pulse = .5 + .5 * Math.sin(T * 2.5);
+    glow(cx, cy, 260, 'rgba(180,120,255,A)', .55);
+    const y = cy + HB * .5 + Math.sin(T * 2) * 8;
+    const ka = Math.min(1, k), bw = blueFx.width, rw = redFx.width;
+    g.save(); g.globalAlpha = ka * (.55 + .45 * pulse);
+    g.drawImage(blueFx, cx - bw / 2, y - HB); g.restore();
+    g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = ka * (1 - pulse) * .55;
+    g.drawImage(redFx, cx - rw / 2 + 6, y - 8 - HR); g.restore();
+    if (Math.random() < .7) emit(cx + (Math.random() - .5) * 80, cy + 40, Math.random() < .5 ? 'star' : 'ember');
+    if (k > 3){ g.fillStyle = `rgba(4,6,20,${Math.min(1, (k - 3) / 1.2)})`; g.fillRect(0, 0, W, H); }
+    if (k > 4.6) setMode('meet');
+  }
+}
+
+Promise.all([load(IMG_BLUE), load(IMG_RED)]).then(([b, r]) => {
+  blueImg = prep(b, HB); redImg = prep(r, HR);
+  blueFx = tinted(blueImg, 'hue-rotate(40deg) saturate(1.2)'); redFx = tinted(redImg, 'hue-rotate(-30deg) saturate(1.1)'); requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>
